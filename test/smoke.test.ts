@@ -3,6 +3,7 @@
 import { expect, mock, test } from 'bun:test'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
 import { strToU8, zipSync } from 'fflate'
+import { readFile } from 'node:fs/promises'
 
 GlobalRegistrator.register({ url: 'http://localhost/' })
 
@@ -14,6 +15,7 @@ let itemListener: ((item: unknown) => void) | null = null
 
 const uploads = new Map<string, string[]>()
 let startPayload: { files?: { path: string }[] } | null = null
+let finishPayload: { extractZips?: boolean } | null = null
 // Chunk answers held back on purpose: a cancel that lands while requests are
 // still open is the case worth pinning down.
 let held: ((value: { status: number; body: string }) => void)[] | null = null
@@ -138,6 +140,7 @@ const serviceRequest = async ({
     return { status: 200, body: JSON.stringify({ cancelled: true }) }
   }
   if (path === '/finish') {
+    finishPayload = parsed
     return {
       status: 200,
       body: JSON.stringify({
@@ -178,6 +181,16 @@ const host = {
   },
   writeClipboard: async () => {},
 }
+
+test('both views keep hidden controls out of layout even when flex styles apply', async () => {
+  for (const page of ['panel/index.html', 'panel/attach.html']) {
+    const html = await readFile(new URL(`../${page}`, import.meta.url), 'utf8')
+    const style = html.match(/<style>([\s\S]*?)<\/style>/)?.[1] ?? ''
+    expect(style).toMatch(
+      /:where\(\[hidden\]\)\s*\{\s*display:\s*none\s*!important;/,
+    )
+  }
+})
 
 const buttonStub = (root: HTMLElement, props: Record<string, unknown>) => {
   const button = document.createElement('button')
@@ -406,18 +419,50 @@ test('the rail page renders the drop zone, the tree, and unzips', async () => {
   await tick()
   expect(uploadButton()?.textContent).toContain('1 file')
   expect(uploadButton()?.disabled).toBe(false)
+  expect(document.querySelector('.selection-summary')?.textContent).toContain(
+    '1 of 2 selected',
+  )
 
-  toggle('proj', true)
+  const selectAll = Array.from(document.querySelectorAll('button')).find(
+    (button) => button.textContent === 'Select all',
+  )
+  selectAll?.click()
   await tick()
   expect(uploadButton()?.textContent).toContain('2 files')
+  toggle('proj', false)
+  await tick()
+  expect(uploadButton()?.textContent).toContain('1 file')
 
   rowFor('proj')?.querySelector<HTMLButtonElement>('.node-remove')?.click()
   await tick()
   expect(names()).toEqual(['src.zip'])
 
+  const extractToggle =
+    document.querySelector<HTMLInputElement>('.zip-option input')
+  expect(extractToggle?.checked).toBe(true)
+  if (extractToggle) {
+    extractToggle.checked = false
+    extractToggle.dispatchEvent(new Event('change'))
+  }
+  await tick()
+
   uploadButton()?.click()
   await tick(200)
   expect(startPayload?.files?.map((entry) => entry.path)).toEqual(['src.zip'])
+  expect(finishPayload?.extractZips).toBe(false)
+  expect(
+    calls.some(
+      ([name, value]) =>
+        name === 'toast' && JSON.stringify(value).includes('ZIPs kept intact'),
+    ),
+  ).toBe(true)
+  expect(
+    calls
+      .filter(([name]) => name === 'toast')
+      .every(
+        ([, value]) => (value as { persistent?: boolean }).persistent === false,
+      ),
+  ).toBe(true)
   expect(document.querySelector<HTMLElement>('.tree')?.hidden).toBe(true)
   expect(document.querySelector('.recent')?.textContent).toContain(
     '/tmp/ws/uploads/a.txt',
@@ -433,16 +478,16 @@ const buttonWith = (text: string): HTMLButtonElement | undefined =>
     (button) => (button.textContent ?? '').trim() === text,
   )
 
-test('the picker shows the files, creates a folder, and hands it back', async () => {
-  buttonWith('Browse')?.click()
+test('the picker shows destination folders, creates one, and hands it back', async () => {
+  buttonWith('Browse folders')?.click()
   await tick(150)
 
   const panel = (): HTMLElement | null =>
     document.querySelector<HTMLElement>('.browse')
   expect(panel()?.hidden).toBe(false)
   expect(panel()?.textContent).toContain('Alpha')
-  expect(panel()?.textContent).toContain('package.json')
-  expect(panel()?.textContent).toContain('120 B')
+  expect(panel()?.textContent).not.toContain('package.json')
+  expect(panel()?.querySelector('.browse-folder-icon')).not.toBeNull()
   expect(
     panel()?.querySelector<HTMLButtonElement>('.browse-up')?.disabled,
   ).toBe(false)
@@ -459,7 +504,7 @@ test('the picker shows the files, creates a folder, and hands it back', async ()
 
   expect(picker.created).toBe('fresh')
   expect(document.querySelector('.browse-path')?.textContent).toBe('created')
-  expect(panel()?.textContent).toContain('Nothing here yet')
+  expect(panel()?.textContent).toContain('No folders here')
 
   buttonWith('Use this folder')?.click()
   await tick(150)
@@ -469,7 +514,7 @@ test('the picker shows the files, creates a folder, and hands it back', async ()
   ).toBe('created')
 })
 
-test('a folder with more than the picker lists says how many it left out', async () => {
+test('a folder with more destinations than the picker lists says how many it left out', async () => {
   // Back to a folder the stub lists in full, then open the picker on it.
   const field = document.querySelector<HTMLInputElement>('.dest-field input')
   if (field) {
@@ -480,24 +525,25 @@ test('a folder with more than the picker lists says how many it left out', async
 
   picker.truncated = true
   picker.totals = { folderTotal: 431, fileTotal: 9 }
-  buttonWith('Browse')?.click()
+  buttonWith('Browse folders')?.click()
   await tick(150)
 
   const text = document.querySelector<HTMLElement>('.browse')?.textContent ?? ''
-  expect(text).toContain('Showing 2 of 431 folders and 1 of 9 files')
+  expect(text).toContain('Showing 2 of 431 folders')
+  expect(text).not.toContain('files')
   expect(text).toContain('type the path to reach the rest')
 
   picker.truncated = false
   // Closed again so the next test opens the picker with one click, as a user
   // would have to.
-  buttonWith('Browse')?.click()
+  buttonWith('Browse folders')?.click()
   await tick(150)
   expect(document.querySelector<HTMLElement>('.browse')?.hidden).toBe(true)
 })
 
 test('a folder that cannot be read leaves the picker open with the reason', async () => {
   picker.browseFails = true
-  buttonWith('Browse')?.click()
+  buttonWith('Browse folders')?.click()
   await tick(150)
   expect(document.querySelector<HTMLElement>('.browse')?.hidden).toBe(false)
   expect(document.querySelector<HTMLElement>('.browse')?.textContent).toContain(
@@ -545,18 +591,28 @@ test('cancelling mid-upload says cancelled, not failed', async () => {
 
   const cancel = buttonWith('Cancel upload')
   expect(cancel).toBeDefined()
+  expect(buttonWith('Uploading…')).toBeDefined()
   cancel?.click()
   await tick(40)
 
   // The service drops the job on /cancel, so the chunks already in flight come
   // back refused. That is the cancel working, and the page has to say so.
   for (const release of held)
-    release({ status: 400, body: JSON.stringify({ error: 'Unknown upload.' }) })
+    release({
+      status: 400,
+      body: JSON.stringify({ error: 'Unknown upload.' }),
+    })
   held = null
   await tick(150)
 
   const banner = document.querySelector('.banner')?.textContent ?? ''
   expect(banner).toContain('Upload cancelled.')
+  expect(
+    calls.some(
+      ([name, value]) =>
+        name === 'toast' && JSON.stringify(value).includes('Upload cancelled.'),
+    ),
+  ).toBe(true)
   expect(banner).not.toContain('Upload failed.')
   expect(uploadButton()?.textContent).toBe(before)
 })

@@ -22,6 +22,7 @@ const RENDER_MAX = 400
 // keeps those stale values out of the session-relative default.
 const DEST_KEY = 'dest-v3'
 const RECENT_KEY = 'recent-v1'
+const EXTRACT_ZIPS_KEY = 'extract-zips-v1'
 const RECENT_MAX = 100
 const SKIP = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini', '.localized'])
 const OPEN_ALL = 30
@@ -86,6 +87,33 @@ export const humanSize = (bytes: number): string => {
     index += 1
   }
   return `${value >= 10 ? Math.round(value) : value.toFixed(1)} ${units[index]}`
+}
+
+const humanRate = (bytesPerSecond: number): string =>
+  `${humanSize(bytesPerSecond)}/s`
+
+const timeLeft = (seconds: number): string => {
+  const rounded = Math.max(1, Math.ceil(seconds))
+  if (rounded < 60) return `${rounded}s left`
+  const minutes = Math.floor(rounded / 60)
+  const remainder = rounded % 60
+  return remainder ? `${minutes}m ${remainder}s left` : `${minutes}m left`
+}
+
+const makeIcon = (pathData: string, className: string): SVGSVGElement => {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  svg.setAttribute('viewBox', '0 0 24 24')
+  svg.setAttribute('aria-hidden', 'true')
+  svg.classList.add('ui-icon', className)
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+  path.setAttribute('d', pathData)
+  path.setAttribute('fill', 'none')
+  path.setAttribute('stroke', 'currentColor')
+  path.setAttribute('stroke-width', '1.7')
+  path.setAttribute('stroke-linecap', 'round')
+  path.setAttribute('stroke-linejoin', 'round')
+  svg.append(path)
+  return svg
 }
 
 const baseName = (rel: string): string => rel.split('/').pop() ?? rel
@@ -285,6 +313,8 @@ export const mountUploader = (props: UploaderProps): void => {
   const { host, root, directory, onUploaded } = props
   let picked: Picked[] = []
   let destination = ''
+  let extractZips = true
+  let extractPreferenceChanged = false
   let busy = false
   let cancelled = false
   let uploadId: string | null = null
@@ -297,16 +327,64 @@ export const mountUploader = (props: UploaderProps): void => {
   const zoneTitle = document.createElement('span')
   zoneTitle.className = 'zone-title'
   zoneTitle.textContent = 'Drop files or folders'
+  const zoneIcon = makeIcon(
+    'M12 16V4m0 0L7 9m5-5 5 5M5 15v4h14v-4',
+    'zone-icon',
+  )
   const zoneHint = document.createElement('span')
   zoneHint.className = 'zone-hint'
-  zoneHint.textContent = 'Zips are unpacked after the transfer'
+  zoneHint.textContent = 'Choose whether to extract ZIPs below'
   // The caps, where they are decided from: a file has no size limit, and a
   // batch holds MAX_FILES. Both numbers are the constants the upload runs on,
   // so the line cannot drift from the check that enforces it.
   const zoneLimits = document.createElement('span')
   zoneLimits.className = 'zone-hint zone-limits'
   zoneLimits.textContent = `Up to ${MAX_FILES.toLocaleString('en-US')} files · no size limit per file`
-  zone.append(zoneTitle, zoneHint, zoneLimits)
+  zone.append(zoneIcon, zoneTitle, zoneHint, zoneLimits)
+
+  const zipOption = document.createElement('label')
+  zipOption.className = 'zip-option'
+  const zipToggle = document.createElement('input')
+  zipToggle.type = 'checkbox'
+  zipToggle.role = 'switch'
+  zipToggle.checked = extractZips
+  zipToggle.setAttribute('aria-label', 'Extract ZIP archives after upload')
+  const zipCopy = document.createElement('span')
+  zipCopy.className = 'zip-option-copy'
+  const zipTitle = document.createElement('span')
+  zipTitle.className = 'zip-option-title'
+  zipTitle.textContent = 'Extract ZIP archives'
+  const zipDescription = document.createElement('span')
+  zipDescription.className = 'zip-option-description'
+  zipDescription.textContent =
+    'Turn off to upload ZIP files without unpacking them.'
+  zipCopy.append(zipTitle, zipDescription)
+  zipOption.append(zipToggle, zipCopy)
+  zipToggle.addEventListener('change', () => {
+    extractZips = zipToggle.checked
+    extractPreferenceChanged = true
+    void host.storage
+      .set(EXTRACT_ZIPS_KEY, extractZips)
+      .then(() =>
+        toast(
+          'info',
+          extractZips
+            ? 'ZIP extraction enabled.'
+            : 'ZIP files will be uploaded without extraction.',
+        ),
+      )
+      .catch(() =>
+        toast('error', 'Could not save the ZIP extraction preference.'),
+      )
+  })
+  void host.storage
+    .get(EXTRACT_ZIPS_KEY)
+    .then((value) => {
+      if (extractPreferenceChanged || typeof value !== 'boolean') return
+      extractZips = value
+      zipToggle.checked = value
+    })
+    .catch(() => undefined)
 
   const actions = document.createElement('div')
   actions.className = 'actions'
@@ -340,6 +418,10 @@ export const mountUploader = (props: UploaderProps): void => {
       body ? { tone, title, body } : { tone, title },
     )
   }
+  const toast = (
+    kind: 'info' | 'success' | 'error',
+    message: string,
+  ): Promise<void> => host.toast({ kind, message, persistent: false })
 
   const selected = (): Picked[] => picked.filter((entry) => entry.include)
   const expandFor = (): void => {
@@ -452,7 +534,14 @@ export const mountUploader = (props: UploaderProps): void => {
     void (async () => {
       try {
         const incoming = await fromDataTransfer(entries, files)
-        if (incoming.length === 0) return
+        if (incoming.length === 0) {
+          showNotice(
+            'info',
+            'No files found in that drop.',
+            'Choose files or drop a folder that contains files.',
+          )
+          return
+        }
         addPicked(incoming)
       } catch (error) {
         showNotice(
@@ -481,9 +570,9 @@ export const mountUploader = (props: UploaderProps): void => {
   const destField = mountTextField(destWrap, {
     value: destination,
     label: 'Save to',
-    placeholder: 'Project root',
+    placeholder: 'Project root (default)',
     mono: true,
-    helper: directory,
+    helper: `Project root · ${directory}`,
     onChange: (value) => {
       destination = value
       destField.update({ value })
@@ -507,7 +596,12 @@ export const mountUploader = (props: UploaderProps): void => {
   const browseUp = document.createElement('button')
   browseUp.type = 'button'
   browseUp.className = 'browse-up'
-  browseUp.textContent = 'Up'
+  browseUp.setAttribute('aria-label', 'Go to parent folder')
+  browseUp.title = 'Go up one folder'
+  browseUp.append(
+    makeIcon('m15 18-6-6 6-6', 'browse-control-icon'),
+    document.createTextNode('Parent'),
+  )
   browseHead.append(browseUp, browsePath)
 
   const browseShortcuts = document.createElement('div')
@@ -515,12 +609,22 @@ export const mountUploader = (props: UploaderProps): void => {
   const jumpProject = document.createElement('button')
   jumpProject.type = 'button'
   jumpProject.className = 'browse-chip'
-  jumpProject.textContent = 'Project'
+  jumpProject.append(
+    makeIcon(
+      'M3 10.5 12 3l9 7.5M5.5 9v11h13V9M9 20v-6h6v6',
+      'browse-control-icon',
+    ),
+    document.createTextNode('Project root'),
+  )
   jumpProject.title = 'Go to the project folder'
+  jumpProject.setAttribute('aria-label', 'Go to project root')
   const newFolderToggle = document.createElement('button')
   newFolderToggle.type = 'button'
   newFolderToggle.className = 'browse-chip'
-  newFolderToggle.textContent = 'New folder'
+  newFolderToggle.append(
+    makeIcon('M12 5v14m-7-7h14', 'browse-control-icon'),
+    document.createTextNode('New folder'),
+  )
   browseShortcuts.append(jumpProject, newFolderToggle)
 
   const newFolderForm = document.createElement('form')
@@ -534,7 +638,11 @@ export const mountUploader = (props: UploaderProps): void => {
   const newFolderCreate = document.createElement('button')
   newFolderCreate.type = 'submit'
   newFolderCreate.className = 'browse-create'
-  newFolderCreate.textContent = 'Create'
+  const newFolderCreateLabel = document.createTextNode('Create folder')
+  newFolderCreate.append(
+    makeIcon('M12 5v14m-7-7h14', 'browse-control-icon'),
+    newFolderCreateLabel,
+  )
   newFolderForm.append(newFolderInput, newFolderCreate)
 
   const browseListBox = document.createElement('ul')
@@ -549,7 +657,13 @@ export const mountUploader = (props: UploaderProps): void => {
   const browseUse = document.createElement('button')
   browseUse.type = 'button'
   browseUse.className = 'browse-use'
-  browseUse.textContent = 'Use this folder'
+  browseUse.append(
+    makeIcon(
+      'M3.5 6.5h6l2 2h9v9a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z',
+      'browse-control-icon',
+    ),
+    document.createTextNode('Use this folder'),
+  )
   browseFoot.append(browseUse)
 
   browseList.append(
@@ -578,7 +692,11 @@ export const mountUploader = (props: UploaderProps): void => {
     if (!browseOpen) return
 
     const result = browse
-    browsePath.textContent = result ? result.display : destination.trim() || '.'
+    browsePath.textContent = result
+      ? result.display === '.'
+        ? 'Project root'
+        : result.display
+      : destination.trim() || 'Project root'
     browsePath.title = result ? result.absolute : browsePath.textContent
     browseUp.disabled = browseBusy || !result?.parent
     jumpProject.hidden = !result || result.project === result.absolute
@@ -586,7 +704,9 @@ export const mountUploader = (props: UploaderProps): void => {
     newFolderForm.hidden = !newFolderOpen
     newFolderInput.disabled = creatingFolder
     newFolderCreate.disabled = creatingFolder
-    newFolderCreate.textContent = creatingFolder ? 'Creating…' : 'Create'
+    newFolderCreateLabel.textContent = creatingFolder
+      ? 'Creating…'
+      : 'Create folder'
     browseUse.disabled = browseBusy || !result?.selectable
     browseUse.title = result?.reason ?? 'Save to this folder'
 
@@ -597,7 +717,13 @@ export const mountUploader = (props: UploaderProps): void => {
         const open = document.createElement('button')
         open.type = 'button'
         open.className = 'browse-folder'
-        open.textContent = folder
+        open.append(
+          makeIcon(
+            'M3.5 6.5h6l2 2h9v9a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z',
+            'browse-folder-icon',
+          ),
+          document.createTextNode(folder),
+        )
         open.title = `Open ${folder}`
         open.addEventListener(
           'click',
@@ -606,44 +732,18 @@ export const mountUploader = (props: UploaderProps): void => {
         item.append(open)
         browseListBox.append(item)
       }
-      // Files are context, not targets: seeing `package.json` and `src/` next to
-      // each other is what tells you the folder you are standing in is the one
-      // you meant. They stay unclickable so the picker never writes next to a
-      // folder you thought you had entered.
-      for (const file of result.files) {
-        const item = document.createElement('li')
-        item.className = 'browse-file'
-        const name = document.createElement('span')
-        name.className = 'browse-file-name'
-        name.textContent = file.name
-        const size = document.createElement('span')
-        size.className = 'browse-file-size'
-        size.textContent = humanSize(file.size)
-        item.append(name, size)
-        browseListBox.append(item)
-      }
-      if (result.folders.length === 0 && result.files.length === 0) {
+      if (result.folders.length === 0) {
         const empty = document.createElement('li')
         empty.className = 'browse-note'
         empty.textContent =
-          'Nothing here yet. Uploading will create this folder.'
+          'No folders here. You can still choose this folder as the upload destination.'
         browseListBox.append(empty)
       }
       if (result.truncated) {
         const more = document.createElement('li')
         more.className = 'browse-note'
-        // Name the cut, both sides of it. "More than fits" left the user
-        // guessing whether a folder they needed was one of the missing ones.
-        const shown: string[] = []
         const folderTotal = result.folderTotal ?? result.folders.length
-        const fileTotal = result.fileTotal ?? result.files.length
-        if (folderTotal > result.folders.length) {
-          shown.push(`${result.folders.length} of ${folderTotal} folders`)
-        }
-        if (fileTotal > result.files.length) {
-          shown.push(`${result.files.length} of ${fileTotal} files`)
-        }
-        more.textContent = `Showing ${shown.join(' and ')} — open a subfolder, or type the path to reach the rest.`
+        more.textContent = `Showing ${result.folders.length} of ${folderTotal} folders. You can type the path to reach the rest.`
         browseListBox.append(more)
       }
     }
@@ -749,7 +849,7 @@ export const mountUploader = (props: UploaderProps): void => {
   })
 
   const browseButton = mountButton(browseWrap, {
-    label: 'Browse',
+    label: 'Browse folders',
     variant: 'outline',
     onClick: () => {
       if (busy || browseBusy) return
@@ -765,6 +865,14 @@ export const mountUploader = (props: UploaderProps): void => {
       void browseFolders(typed)
     },
   })
+  browseWrap
+    .querySelector('button')
+    ?.prepend(
+      makeIcon(
+        'M3.5 6.5h6l2 2h9v9a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z',
+        'browse-control-icon',
+      ),
+    )
 
   root.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape') return
@@ -782,12 +890,50 @@ export const mountUploader = (props: UploaderProps): void => {
 
   const treeRoot = document.createElement('div')
   treeRoot.className = 'tree'
+  treeRoot.setAttribute('role', 'group')
+  treeRoot.setAttribute('aria-label', 'Files selected for upload')
+  const selectionBar = document.createElement('div')
+  selectionBar.className = 'selection-bar'
+  selectionBar.hidden = true
+  const selectionSummary = document.createElement('span')
+  selectionSummary.className = 'selection-summary'
+  selectionSummary.setAttribute('role', 'status')
+  selectionSummary.setAttribute('aria-live', 'polite')
+  const selectionActions = document.createElement('div')
+  selectionActions.className = 'selection-actions'
+  const selectAllButton = mountButton(selectionActions, {
+    label: 'Select all',
+    variant: 'ghost',
+    size: 'sm',
+    onClick: () => {
+      if (busy) return
+      for (const entry of picked) entry.include = true
+      paint()
+    },
+  })
+  const clearSelectionButton = mountButton(selectionActions, {
+    label: 'Clear',
+    variant: 'ghost',
+    size: 'sm',
+    onClick: () => {
+      if (busy) return
+      picked = []
+      expanded.clear()
+      paint()
+    },
+  })
+  selectionBar.append(selectionSummary, selectionActions)
   const progressWrap = document.createElement('div')
   progressWrap.className = 'progress'
   let progress: ReturnType<typeof mountProgress> | null = null
 
   const submitWrap = document.createElement('div')
   submitWrap.className = 'submit'
+  const submitActions = document.createElement('div')
+  submitActions.className = 'submit-actions'
+  const cancelWrap = document.createElement('div')
+  cancelWrap.className = 'cancel-upload'
+  cancelWrap.hidden = true
   const recentSection = document.createElement('section')
   recentSection.className = 'recent'
   recentSection.hidden = true
@@ -812,10 +958,8 @@ export const mountUploader = (props: UploaderProps): void => {
       copy.addEventListener('click', () => {
         void host
           .writeClipboard(upload.path)
-          .then(() => host.toast({ kind: 'success', message: 'Path copied.' }))
-          .catch(() =>
-            host.toast({ kind: 'error', message: 'Could not copy the path.' }),
-          )
+          .then(() => toast('success', 'Path copied.'))
+          .catch(() => toast('error', 'Could not copy the path.'))
       })
       const meta = document.createElement('span')
       meta.className = 'recent-meta'
@@ -859,7 +1003,7 @@ export const mountUploader = (props: UploaderProps): void => {
   })()
 
   const uploadLabel = (): string => {
-    if (busy) return 'Cancel upload'
+    if (busy) return 'Uploading…'
     const list = selected()
     if (list.length === 0) return 'Upload'
     const total = list.reduce((sum, entry) => sum + entry.file.size, 0)
@@ -911,6 +1055,12 @@ export const mountUploader = (props: UploaderProps): void => {
     name.dataset.dir = node.kind === 'dir' ? 'true' : 'false'
     name.textContent = node.name
     name.title = node.path
+    const itemIcon = makeIcon(
+      node.kind === 'dir'
+        ? 'M3.5 6.5h6l2 2h9v9a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z'
+        : 'M6 3.5h8l4 4v13h-12zM14 3.5v4h4',
+      'item-icon',
+    )
 
     const meta = document.createElement('span')
     meta.className = 'node-meta'
@@ -922,7 +1072,7 @@ export const mountUploader = (props: UploaderProps): void => {
     const remove = document.createElement('button')
     remove.type = 'button'
     remove.className = 'node-remove'
-    remove.textContent = '×'
+    remove.textContent = 'Remove'
     remove.disabled = busy
     remove.setAttribute('aria-label', `Remove ${node.name}`)
     remove.title = 'Remove'
@@ -937,7 +1087,7 @@ export const mountUploader = (props: UploaderProps): void => {
       paint()
     })
 
-    row.append(toggle, check, name, meta, remove)
+    row.append(toggle, check, itemIcon, name, meta, remove)
     return row
   }
 
@@ -954,6 +1104,14 @@ export const mountUploader = (props: UploaderProps): void => {
   const paintTree = (): void => {
     treeRoot.replaceChildren()
     treeRoot.hidden = picked.length === 0
+    selectionBar.hidden = picked.length === 0
+    const included = selected()
+    const totalSize = included.reduce((sum, entry) => sum + entry.file.size, 0)
+    selectionSummary.textContent = `${included.length.toLocaleString('en-US')} of ${picked.length.toLocaleString('en-US')} selected · ${humanSize(totalSize)}`
+    selectAllButton.update({
+      disabled: busy || included.length === picked.length,
+    })
+    clearSelectionButton.update({ disabled: busy })
     if (picked.length === 0) return
 
     const rootNode = buildTree(picked)
@@ -990,12 +1148,16 @@ export const mountUploader = (props: UploaderProps): void => {
     uploadButton.update({
       label: uploadLabel(),
       variant: busy ? 'outline' : 'default',
-      disabled: !busy && (count === 0 || destError !== null),
+      disabled: busy || count === 0 || destError !== null,
     })
+    cancelWrap.hidden = !busy
+    cancelButton.update({ disabled: !busy || cancelled })
     openFiles.update({ disabled: busy })
     openFolder.update({ disabled: busy })
     destField.update({ disabled: busy })
     zone.dataset.disabled = busy ? 'true' : 'false'
+    zone.setAttribute('aria-disabled', String(busy))
+    zipToggle.disabled = busy
     renderBrowse()
   }
 
@@ -1031,7 +1193,10 @@ export const mountUploader = (props: UploaderProps): void => {
       })
       if (token !== resolveToken) return null
       destError = null
-      destField.update({ helper: result.absolute, error: undefined })
+      destField.update({
+        helper: `${raw ? 'Destination' : 'Project root'} · ${result.absolute}`,
+        error: undefined,
+      })
       paint()
       return result
     } catch (error) {
@@ -1067,6 +1232,7 @@ export const mountUploader = (props: UploaderProps): void => {
     if (!busy || cancelled) return
     cancelled = true
     progress?.update({ value: 0, label: 'Cancelling…' })
+    cancelButton.update({ label: 'Cancelling…', disabled: true })
     await cancelRemote()
   }
 
@@ -1094,7 +1260,10 @@ export const mountUploader = (props: UploaderProps): void => {
     clearNotice()
     paint()
     progressWrap.replaceChildren()
-    progress = mountProgress(progressWrap, { value: 0, label: 'Uploading' })
+    progress = mountProgress(progressWrap, {
+      value: 0,
+      label: 'Starting upload…',
+    })
 
     const total = targets.reduce((sum, entry) => sum + entry.file.size, 0)
     const startedAt = Date.now()
@@ -1154,9 +1323,12 @@ export const mountUploader = (props: UploaderProps): void => {
           sent += slice.size
           const percent =
             total > 0 ? Math.min(99, Math.round((sent / total) * 100)) : 50
+          const elapsedSeconds = Math.max(0.1, (Date.now() - startedAt) / 1000)
+          const bytesPerSecond = sent / elapsedSeconds
+          const remaining = Math.max(0, total - sent)
           progress?.update({
             value: percent,
-            label: `${percent}% · ${humanSize(sent)} of ${humanSize(total)}`,
+            label: `${percent}% · ${humanSize(sent)} of ${humanSize(total)} · ${humanRate(bytesPerSecond)} · ${timeLeft(remaining / Math.max(1, bytesPerSecond))}`,
           })
         }
       }
@@ -1176,6 +1348,7 @@ export const mountUploader = (props: UploaderProps): void => {
           'Upload cancelled.',
           'The files are still listed here — press Upload to try again.',
         )
+        void toast('info', 'Upload cancelled.')
         return
       }
 
@@ -1185,16 +1358,26 @@ export const mountUploader = (props: UploaderProps): void => {
 
       const done = await service<UploadResult>('/finish', {
         uploadId: session.uploadId,
+        extractZips,
       })
       uploadId = null
       const files = Array.isArray(done.files) ? done.files : []
-      if (done.absolute)
-        destField.update({ helper: done.absolute, error: undefined })
+      if (done.absolute) {
+        destField.update({
+          helper: `Destination · ${done.absolute}`,
+          error: undefined,
+        })
+      }
       const seconds = Math.max(1, Math.round((Date.now() - startedAt) / 1000))
+      const hasZip = targets.some((entry) => /\.zip$/i.test(entry.file.name))
       progress?.update({
         value: 100,
         label: `Uploaded ${files.length} ${files.length === 1 ? 'file' : 'files'} in ${seconds}s`,
       })
+      void toast(
+        'success',
+        `Uploaded ${files.length} ${files.length === 1 ? 'file' : 'files'} · ${humanSize(total)} in ${seconds}s${hasZip ? (extractZips ? ' · ZIPs extracted' : ' · ZIPs kept intact') : ''}`,
+      )
       picked = []
       expanded.clear()
       await recentReady
@@ -1220,6 +1403,10 @@ export const mountUploader = (props: UploaderProps): void => {
           notes.length === 1 ? 'Kept as a .zip.' : 'Kept as zips.',
           notes.join(' '),
         )
+        void toast(
+          'info',
+          'Some ZIP archives were kept intact because they exceeded extraction limits.',
+        )
       }
       await onUploaded({ dest: done.dest, files, notes })
     } catch (error) {
@@ -1233,10 +1420,12 @@ export const mountUploader = (props: UploaderProps): void => {
           'Upload cancelled.',
           'The files are still listed here — press Upload to try again.',
         )
+        void toast('info', 'Upload cancelled.')
         return
       }
       progress?.update({ value: 0, label: 'Upload stopped' })
       showNotice('error', 'Upload failed.', reason)
+      void toast('error', `Upload failed: ${reason}`)
     } finally {
       busy = false
       paint()
@@ -1246,26 +1435,31 @@ export const mountUploader = (props: UploaderProps): void => {
   const uploadButton = mountButton(submitWrap, {
     label: uploadLabel(),
     onClick: () => {
-      if (busy) {
-        void cancelUpload()
-        return
-      }
+      if (busy) return
       void run()
     },
     disabled: true,
   })
+  const cancelButton = mountButton(cancelWrap, {
+    label: 'Cancel upload',
+    variant: 'outline',
+    onClick: () => void cancelUpload(),
+  })
+  submitActions.append(submitWrap, cancelWrap)
 
   root.append(
     zone,
+    zipOption,
     actions,
     fileInput,
     folderInput,
     destRow,
     browseList,
+    selectionBar,
     treeRoot,
     progressWrap,
     noticeRoot,
-    submitWrap,
+    submitActions,
     recentSection,
   )
 

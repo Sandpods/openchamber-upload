@@ -18,10 +18,7 @@ let service: ReturnType<typeof Bun.spawn> | null = null;
 
 // node:http, not fetch: the page test registers a DOM, and its fetch enforces
 // CORS and preflights, which the loopback-only service has no business allowing.
-const request = (
-  route: string,
-  body?: unknown,
-): Promise<{ status: number; body: Record<string, unknown> }> =>
+const request = (route: string, body?: unknown): Promise<{ status: number; body: Record<string, unknown> }> =>
   new Promise((resolve, reject) => {
     const payload = body === undefined ? '' : JSON.stringify(body);
     const req = http.request(
@@ -65,7 +62,7 @@ type Finish = {
   notes?: string[];
 };
 
-const send = async (name: string, bytes: Uint8Array, dest = ''): Promise<Finish> => {
+const send = async (name: string, bytes: Uint8Array, dest = '', extractZips = true): Promise<Finish> => {
   const start = await post('/start', {
     directory: project,
     dest,
@@ -80,7 +77,7 @@ const send = async (name: string, bytes: Uint8Array, dest = ''): Promise<Finish>
     data: Buffer.from(bytes).toString('base64'),
   });
   expect(chunk.status).toBe(200);
-  const finish = await post('/finish', { uploadId });
+  const finish = await post('/finish', { uploadId, extractZips });
   expect(finish.status).toBe(200);
   return finish.body as Finish;
 };
@@ -146,16 +143,31 @@ test('shows the files beside the folders so a folder can be recognised', async (
 });
 
 test('refuses destinations outside the open project', async () => {
-  const home = await post('/browse', { directory: project, dest: os.homedir() });
+  const home = await post('/browse', {
+    directory: project,
+    dest: os.homedir(),
+  });
   expect(home.status).toBe(400);
   expect(String(home.body.error)).toContain('inside the open project');
   expect((await post('/resolve', { directory: project, dest: '/' })).status).toBe(400);
-  expect((await post('/mkdir', { directory: project, dest: os.homedir(), name: 'unsafe' })).status).toBe(400);
-  expect((await post('/start', {
-    directory: project,
-    dest: os.homedir(),
-    files: [{ path: 'unsafe.txt', size: 1 }],
-  })).status).toBe(400);
+  expect(
+    (
+      await post('/mkdir', {
+        directory: project,
+        dest: os.homedir(),
+        name: 'unsafe',
+      })
+    ).status,
+  ).toBe(400);
+  expect(
+    (
+      await post('/start', {
+        directory: project,
+        dest: os.homedir(),
+        files: [{ path: 'unsafe.txt', size: 1 }],
+      })
+    ).status,
+  ).toBe(400);
 });
 
 test('does not follow a project symlink outside the project for upload or browsing', async () => {
@@ -164,18 +176,25 @@ test('does not follow a project symlink outside the project for upload or browsi
     await Bun.write(path.join(outside, 'private.txt'), 'private');
     await symlink(outside, path.join(project, 'escape'));
     expect((await post('/browse', { directory: project, dest: 'escape' })).status).toBe(400);
-    expect((await post('/start', {
-      directory: project,
-      dest: 'escape',
-      files: [{ path: 'unsafe.txt', size: 1 }],
-    })).status).toBe(400);
+    expect(
+      (
+        await post('/start', {
+          directory: project,
+          dest: 'escape',
+          files: [{ path: 'unsafe.txt', size: 1 }],
+        })
+      ).status,
+    ).toBe(400);
   } finally {
     await rm(outside, { recursive: true, force: true });
   }
 });
 test('says a file is a file instead of pretending the folder is empty', async () => {
   await Bun.write(path.join(project, 'not-a-folder'), 'x');
-  const result = await post('/browse', { directory: project, dest: 'not-a-folder' });
+  const result = await post('/browse', {
+    directory: project,
+    dest: 'not-a-folder',
+  });
   expect(result.status).toBe(400);
   expect(String(result.body.error)).toContain('not a folder');
 });
@@ -191,12 +210,16 @@ test('does not follow a nested symlink in an uploaded relative path', async () =
     });
     expect(start.status).toBe(200);
     const uploadId = String(start.body.uploadId);
-    expect((await post('/chunk', {
-      uploadId,
-      index: 0,
-      offset: 0,
-      data: Buffer.from('data').toString('base64'),
-    })).status).toBe(200);
+    expect(
+      (
+        await post('/chunk', {
+          uploadId,
+          index: 0,
+          offset: 0,
+          data: Buffer.from('data').toString('base64'),
+        })
+      ).status,
+    ).toBe(200);
     expect((await post('/finish', { uploadId })).body.files).toEqual([]);
     expect(await stat(path.join(outside, 'unsafe.txt')).catch(() => null)).toBeNull();
   } finally {
@@ -205,12 +228,20 @@ test('does not follow a nested symlink in an uploaded relative path', async () =
 });
 
 test('creates a folder in the picker and refuses a bad name', async () => {
-  const created = await post('/mkdir', { directory: project, dest: 'uploads', name: 'Beta' });
+  const created = await post('/mkdir', {
+    directory: project,
+    dest: 'uploads',
+    name: 'Beta',
+  });
   expect(created.status).toBe(200);
   expect(created.body).toMatchObject({ display: 'uploads/Beta', name: 'Beta' });
   expect((await stat(path.join(project, 'uploads', 'Beta'))).isDirectory()).toBe(true);
 
-  const again = await post('/mkdir', { directory: project, dest: 'uploads', name: 'Beta' });
+  const again = await post('/mkdir', {
+    directory: project,
+    dest: 'uploads',
+    name: 'Beta',
+  });
   expect(again.status).toBe(409);
   expect(String(again.body.error)).toContain('already here');
 
@@ -235,11 +266,17 @@ test('cancelling drops the job so it cannot be finished', async () => {
 test('resolves the project root as the default destination', async () => {
   const result = await post('/resolve', { directory: project, dest: '' });
   expect(result.status).toBe(200);
-  expect(result.body).toMatchObject({ absolute: await realpath(project), display: '.' });
+  expect(result.body).toMatchObject({
+    absolute: await realpath(project),
+    display: '.',
+  });
 });
 
 test('browse accepts a folder that does not exist yet', async () => {
-  const result = await post('/browse', { directory: project, dest: 'fresh/deeper' });
+  const result = await post('/browse', {
+    directory: project,
+    dest: 'fresh/deeper',
+  });
   expect(result.status).toBe(200);
   expect(result.body).toMatchObject({
     display: 'fresh/deeper',
@@ -258,11 +295,7 @@ test('unpacks a zip next to where the zip would go and keeps its single folder',
   });
 
   const done = await send('proj/package.zip', zip);
-  expect(done.files.map((file) => file.path).sort()).toEqual([
-    'proj/src/a.ts',
-    'proj/src/b.ts',
-    'proj/src/deep/c.md',
-  ]);
+  expect(done.files.map((file) => file.path).sort()).toEqual(['proj/src/a.ts', 'proj/src/b.ts', 'proj/src/deep/c.md']);
   expect(await disk('proj/src/a.ts')).toBe('a');
   expect(await disk('proj/src/deep/c.md')).toBe('c');
 
@@ -270,11 +303,46 @@ test('unpacks a zip next to where the zip would go and keeps its single folder',
   expect(zipOnDisk).toBeNull();
 });
 
+test('unpacks a ZIP with many small entries and writes every file', async () => {
+  const archive = zipSync(Object.fromEntries(Array.from({ length: 2_000 }, (_, index) => [`src/file-${index}.txt`, strToU8(`content-${index}`)])));
+  const started = await post('/start', {
+    directory: project,
+    dest: '',
+    files: [{ path: 'many-files.zip', size: archive.length }],
+  });
+  expect(started.status).toBe(200);
+  const uploadId = String(started.body.uploadId);
+  const chunkSize = 45_000;
+  for (let offset = 0; offset < archive.length; offset += chunkSize) {
+    const chunk = archive.subarray(offset, offset + chunkSize);
+    const result = await post('/chunk', {
+      uploadId,
+      index: 0,
+      offset,
+      data: Buffer.from(chunk).toString('base64'),
+    });
+    expect(result.status).toBe(200);
+  }
+  const done = await post('/finish', { uploadId });
+  expect(done.status).toBe(200);
+  const files = done.body.files as { path: string }[];
+  expect(files).toHaveLength(2_000);
+  expect(await disk('src/file-1999.txt')).toBe('content-1999');
+});
+
 test('wraps a flat zip in a folder named after the zip', async () => {
   const zip = zipSync({ 'readme.md': strToU8('r'), 'app.js': strToU8('x') });
   const done = await send('bundle.zip', zip);
   expect(done.files.map((file) => file.path).sort()).toEqual(['bundle/app.js', 'bundle/readme.md']);
   expect(await disk('bundle/readme.md')).toBe('r');
+});
+
+test('keeps ZIP bytes intact when extraction is disabled', async () => {
+  const archive = zipSync({ 'readme.md': strToU8('keep me zipped') });
+  const done = await send('archive.zip', archive, '', false);
+  expect(done.files.map((file) => file.path)).toEqual(['archive.zip']);
+  expect(await readFile(path.join(project, 'archive.zip'))).toEqual(archive);
+  expect(await stat(path.join(project, 'readme.md')).catch(() => null)).toBeNull();
 });
 
 test('never overwrites what is already there', async () => {
@@ -319,15 +387,17 @@ test('chunks land at their offsets, in whatever order they arrive', async () => 
     ['abc', 0],
     ['def', 3],
   ];
-  for (const [piece, offset] of pieces) {
-    const answer = await post('/chunk', {
-      uploadId,
-      index: 0,
-      offset,
-      data: Buffer.from(piece).toString('base64'),
-    });
-    expect(answer.status).toBe(200);
-  }
+  const answers = await Promise.all(
+    pieces.map(([piece, offset]) =>
+      post('/chunk', {
+        uploadId,
+        index: 0,
+        offset,
+        data: Buffer.from(piece).toString('base64'),
+      }),
+    ),
+  );
+  expect(answers.every((answer) => answer.status === 200)).toBe(true);
   const finish = await post('/finish', { uploadId });
   expect(finish.status).toBe(200);
   expect(await disk('parallel.bin')).toBe('abcdefghi');

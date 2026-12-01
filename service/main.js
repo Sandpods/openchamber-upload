@@ -482,12 +482,12 @@ var browseDest = (root, input) => {
   const destination = resolveDest(root, input);
   return destination;
 };
-var uniqueName = (dir, name) => {
+var uniqueName = (dir, name, reserved = new Set) => {
   const ext = path.extname(name);
   const base = ext && ext !== name ? name.slice(0, name.length - ext.length) : name;
   let candidate = name;
   let counter = 2;
-  while (existsSync(path.join(dir, candidate))) {
+  while (existsSync(path.join(dir, candidate)) || reserved.has(candidate)) {
     candidate = `${base}-${counter}${ext}`;
     counter += 1;
   }
@@ -527,26 +527,51 @@ var unpackZip = async (plan, parent, root) => {
         return null;
       if (count > ZIP_MAX_ENTRIES)
         return { entries: count, bytes: 0 };
-      let cursor = directoryOffset;
       let total = 0;
-      const header = Buffer.alloc(46);
-      for (let index = 0;index < count; index += 1) {
-        await handle.read(header, 0, header.length, cursor);
-        if (header.readUInt32LE(0) !== 33639248)
+      if (directorySize <= 64 * 1024 * 1024) {
+        const directory = Buffer.alloc(directorySize);
+        const { bytesRead } = await handle.read(directory, 0, directory.length, directoryOffset);
+        if (bytesRead !== directorySize)
           return null;
-        const compressedSize = header.readUInt32LE(20);
-        const uncompressedSize = header.readUInt32LE(24);
-        const nameLength = header.readUInt16LE(28);
-        const extraLength = header.readUInt16LE(30);
-        const commentLength = header.readUInt16LE(32);
-        if (compressedSize === 4294967295 || uncompressedSize === 4294967295)
-          return null;
-        total += uncompressedSize;
-        if (total > ZIP_MAX_BYTES)
-          return { entries: count, bytes: total };
-        cursor += 46 + nameLength + extraLength + commentLength;
-        if (cursor > directoryOffset + directorySize)
-          return null;
+        let cursor = 0;
+        for (let index = 0;index < count; index += 1) {
+          if (cursor + 46 > directory.length || directory.readUInt32LE(cursor) !== 33639248)
+            return null;
+          const compressedSize = directory.readUInt32LE(cursor + 20);
+          const uncompressedSize = directory.readUInt32LE(cursor + 24);
+          const nameLength = directory.readUInt16LE(cursor + 28);
+          const extraLength = directory.readUInt16LE(cursor + 30);
+          const commentLength = directory.readUInt16LE(cursor + 32);
+          if (compressedSize === 4294967295 || uncompressedSize === 4294967295)
+            return null;
+          total += uncompressedSize;
+          if (total > ZIP_MAX_BYTES)
+            return { entries: count, bytes: total };
+          cursor += 46 + nameLength + extraLength + commentLength;
+          if (cursor > directory.length)
+            return null;
+        }
+      } else {
+        let cursor = directoryOffset;
+        const header = Buffer.alloc(46);
+        for (let index = 0;index < count; index += 1) {
+          await handle.read(header, 0, header.length, cursor);
+          if (header.readUInt32LE(0) !== 33639248)
+            return null;
+          const compressedSize = header.readUInt32LE(20);
+          const uncompressedSize = header.readUInt32LE(24);
+          const nameLength = header.readUInt16LE(28);
+          const extraLength = header.readUInt16LE(30);
+          const commentLength = header.readUInt16LE(32);
+          if (compressedSize === 4294967295 || uncompressedSize === 4294967295)
+            return null;
+          total += uncompressedSize;
+          if (total > ZIP_MAX_BYTES)
+            return { entries: count, bytes: total };
+          cursor += 46 + nameLength + extraLength + commentLength;
+          if (cursor > directoryOffset + directorySize)
+            return null;
+        }
       }
       return { entries: count, bytes: total };
     } catch {
@@ -599,12 +624,12 @@ var unpackZip = async (plan, parent, root) => {
   const singleRoot = roots.size === 1 ? [...roots][0] : null;
   const keepRoot = Boolean(singleRoot) && cleaned.every((item) => item.segments.length > 1);
   const base = keepRoot ? [] : [`${zipStem(path.basename(plan.rel)) || "archive"}`];
-  const written = [];
+  const directories = new Map;
   for (const item of cleaned) {
     const segments = [...base, ...item.segments];
-    const name = segments.pop() ?? "file";
+    segments.pop();
     const requestedDir = path.join(parent, ...segments);
-    if (!isInside(parent, requestedDir))
+    if (directories.has(requestedDir) || !isInside(parent, requestedDir))
       continue;
     const checkedDir = await resolveInsideProject(root, requestedDir);
     if (!checkedDir)
@@ -613,10 +638,43 @@ var unpackZip = async (plan, parent, root) => {
     const dir = await resolveInsideProject(root, checkedDir);
     if (!dir)
       continue;
-    const target = path.join(dir, uniqueName(dir, name));
-    await fs.writeFile(target, item.data);
-    written.push({ path: displayPath(root, target), size: item.data.length, absolute: target });
+    directories.set(requestedDir, dir);
   }
+  const reservedByDirectory = new Map;
+  const targets = [];
+  for (const item of cleaned) {
+    const segments = [...base, ...item.segments];
+    const name = segments.pop() ?? "file";
+    const requestedDir = path.join(parent, ...segments);
+    const dir = directories.get(requestedDir);
+    if (!dir)
+      continue;
+    let reserved = reservedByDirectory.get(dir);
+    if (!reserved) {
+      reserved = new Set;
+      reservedByDirectory.set(dir, reserved);
+    }
+    const unique = uniqueName(dir, name, reserved);
+    reserved.add(unique);
+    targets.push({ target: path.join(dir, unique), data: item.data });
+  }
+  const written = new Array(targets.length);
+  let cursor = 0;
+  const writeWorker = async () => {
+    while (true) {
+      const index = cursor++;
+      const entry = targets[index];
+      if (!entry)
+        return;
+      await fs.writeFile(entry.target, entry.data);
+      written[index] = {
+        path: displayPath(root, entry.target),
+        size: entry.data.length,
+        absolute: entry.target
+      };
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(8, targets.length) }, writeWorker));
   return { written: written.length > 0 ? written : null, note: null };
 };
 var start = async (body) => {
@@ -644,15 +702,36 @@ var start = async (body) => {
   await fs.mkdir(destDir, { recursive: true });
   await fs.mkdir(jobDir, { recursive: true });
   const files = [];
-  for (let index = 0;index < incoming.length; index += 1) {
-    const entry = incoming[index] ?? {};
-    const rel = safeSegments(entry.path).join("/") || `file-${index + 1}`;
-    const size = Number(entry.size);
-    const part = path.join(jobDir, `${index}.part`);
-    await fs.writeFile(part, "");
-    files.push({ rel, part, size: Number.isFinite(size) ? Math.max(0, size) : 0, received: 0 });
+  try {
+    for (let index = 0;index < incoming.length; index += 1) {
+      const entry = incoming[index] ?? {};
+      const rel = safeSegments(entry.path).join("/") || `file-${index + 1}`;
+      const size = Number(entry.size);
+      const part = path.join(jobDir, `${index}.part`);
+      const handle = await fs.open(part, "w+");
+      files.push({
+        rel,
+        part,
+        size: Number.isFinite(size) ? Math.max(0, size) : 0,
+        received: 0,
+        handle
+      });
+    }
+  } catch (error) {
+    await Promise.all(files.map((file) => file.handle.close().catch(() => {
+      return;
+    })));
+    await fs.rm(jobDir, { recursive: true, force: true });
+    throw error;
   }
-  jobs.set(id, { directory: root, destDir, dir: jobDir, files });
+  jobs.set(id, {
+    directory: root,
+    destDir,
+    dir: jobDir,
+    files,
+    pendingWrites: 0,
+    idleWaiters: []
+  });
   return answer(200, {
     uploadId: id,
     dest: displayPath(root, destDir),
@@ -677,11 +756,15 @@ var chunk = async (body) => {
   if (plan.size > 0 && offset + buffer.byteLength > plan.size) {
     return fail(400, "That chunk runs past the end of the file.");
   }
-  const handle = await fs.open(plan.part, "r+");
+  job.pendingWrites += 1;
   try {
-    await handle.write(buffer, 0, buffer.byteLength, offset);
+    await plan.handle.write(buffer, 0, buffer.byteLength, offset);
   } finally {
-    await handle.close();
+    job.pendingWrites -= 1;
+    if (job.pendingWrites === 0) {
+      for (const resolve of job.idleWaiters.splice(0))
+        resolve();
+    }
   }
   plan.received += buffer.byteLength;
   return answer(200, { received: plan.received });
@@ -692,7 +775,12 @@ var finish = async (body) => {
   if (!job)
     return fail(404, "That upload is no longer open. Start it again.");
   jobs.delete(id);
+  if (job.pendingWrites > 0) {
+    await new Promise((resolve) => job.idleWaiters.push(resolve));
+  }
+  await Promise.all(job.files.map((file) => file.handle.close()));
   const destDir = job.destDir;
+  const extractZips = body.extractZips !== false;
   const written = [];
   const notes = [];
   try {
@@ -710,7 +798,7 @@ var finish = async (body) => {
       const parent = await resolveInsideProject(job.directory, checkedParent);
       if (!parent)
         continue;
-      if (isZip(name)) {
+      if (extractZips && isZip(name)) {
         const unpacked = await unpackZip(plan, parent, job.directory);
         if (unpacked.written) {
           written.push(...unpacked.written);
@@ -741,7 +829,11 @@ var finish = async (body) => {
   } finally {
     await fs.rm(job.dir, { recursive: true, force: true });
   }
-  return answer(200, { dest: displayPath(job.directory, destDir), files: written, notes });
+  return answer(200, {
+    dest: displayPath(job.directory, destDir),
+    files: written,
+    notes
+  });
 };
 var resolve = async (body) => {
   const directory = typeof body.directory === "string" ? body.directory : "";
@@ -845,6 +937,12 @@ var cancel = async (body) => {
   const job = jobs.get(id);
   if (job) {
     jobs.delete(id);
+    if (job.pendingWrites > 0) {
+      await new Promise((resolve) => job.idleWaiters.push(resolve));
+    }
+    await Promise.all(job.files.map((file) => file.handle.close().catch(() => {
+      return;
+    })));
     await fs.rm(job.dir, { recursive: true, force: true });
   }
   return answer(200, { cancelled: true });
