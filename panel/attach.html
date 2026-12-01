@@ -1,0 +1,353 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Upload</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: transparent;
+      }
+      #root {
+        height: 100%;
+        overflow: auto;
+        padding: 12px 14px 16px;
+        box-sizing: border-box;
+      }
+      .page {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .actions {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .zone {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        border: 1px dashed var(--oc-border);
+        border-radius: calc(var(--oc-radius) * 0.9);
+        padding: 16px 14px;
+        text-align: center;
+        font-weight: 500;
+        color: var(--oc-fg);
+        cursor: pointer;
+        transition: border-color 120ms ease, background 120ms ease;
+      }
+      .zone-hint {
+        font-weight: 400;
+        font-size: 0.75rem;
+        color: var(--oc-muted);
+      }
+      .zone[data-disabled='true'] {
+        opacity: 0.6;
+        cursor: default;
+      }
+      .zone:hover,
+      .zone:focus-visible {
+        border-color: var(--oc-primary);
+        outline: none;
+      }
+      .zone.dragging {
+        border-color: var(--oc-primary);
+        background: var(--oc-selection, var(--oc-hover));
+      }
+      .tree {
+        display: flex;
+        flex-direction: column;
+        max-height: 40vh;
+        overflow: auto;
+      }
+      .node {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 2px 4px 2px 0;
+        border-radius: calc(var(--oc-radius) * 0.6);
+      }
+      .node:hover {
+        background: var(--oc-hover);
+      }
+      .node-toggle {
+        flex: none;
+        width: 14px;
+        height: 14px;
+        display: grid;
+        place-items: center;
+        border: 0;
+        padding: 0;
+        background: none;
+        color: var(--oc-muted);
+        font-size: 0.625rem;
+        line-height: 1;
+        cursor: pointer;
+        transition: transform 120ms ease;
+      }
+      .node-toggle[aria-expanded='true'] {
+        transform: rotate(90deg);
+      }
+      .node-toggle:disabled {
+        cursor: default;
+      }
+      .node-toggle[aria-hidden='true'] {
+        visibility: hidden;
+      }
+      .node-check {
+        flex: none;
+        margin: 0;
+        accent-color: var(--oc-primary);
+      }
+      .node-name {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: 0.8125rem;
+      }
+      .node-name[data-dir='true'] {
+        font-weight: 500;
+      }
+      .node-meta {
+        flex: none;
+        color: var(--oc-muted);
+        font-size: 0.75rem;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+      }
+      .node-remove {
+        flex: none;
+        border: 0;
+        padding: 0 2px;
+        background: none;
+        color: var(--oc-muted);
+        font: inherit;
+        line-height: 1;
+        cursor: pointer;
+      }
+      .node-remove:hover:not(:disabled) {
+        color: var(--oc-error-text, var(--oc-error));
+      }
+      .node-remove:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      .node-more {
+        padding: 2px 6px;
+        color: var(--oc-muted);
+        font-size: 0.75rem;
+      }
+      .submit {
+        display: flex;
+        justify-content: flex-end;
+      }
+      .dest-row {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+      }
+      .dest-field {
+        flex: 1 1 auto;
+        min-width: 0;
+      }
+      .browse-toggle {
+        flex: none;
+        padding-top: 1.35rem;
+      }
+      .browse {
+        border: 1px solid var(--oc-border);
+        border-radius: calc(var(--oc-radius) * 0.8);
+        overflow: hidden;
+      }
+      .browse-head {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 5px 8px;
+        border-bottom: 1px solid var(--oc-border);
+      }
+      .browse-path {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: var(--oc-muted);
+        font-family: var(--oc-mono);
+        font-size: 0.75rem;
+      }
+      .browse-up {
+        flex: none;
+        border: 0;
+        border-radius: calc(var(--oc-radius) * 0.5);
+        padding: 2px 6px;
+        background: none;
+        color: var(--oc-fg);
+        font: inherit;
+        font-size: 0.75rem;
+        cursor: pointer;
+      }
+      .browse-up:hover:not(:disabled) {
+        background: var(--oc-hover);
+      }
+      .browse-up:disabled {
+        opacity: 0.4;
+        cursor: default;
+      }
+      .browse-list {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        max-height: 220px;
+        margin: 0;
+        padding: 4px;
+        overflow: auto;
+        list-style: none;
+      }
+      .browse-folder {
+        width: 100%;
+        border: 0;
+        border-radius: calc(var(--oc-radius) * 0.5);
+        padding: 4px 6px;
+        background: none;
+        color: var(--oc-fg);
+        font: inherit;
+        font-size: 0.8125rem;
+        text-align: left;
+        cursor: pointer;
+      }
+      .browse-folder:hover,
+      .browse-folder:focus-visible {
+        background: var(--oc-hover);
+        outline: none;
+      }
+      .browse-note {
+        padding: 4px 6px;
+        color: var(--oc-muted);
+        font-size: 0.75rem;
+        list-style: none;
+      }
+      .browse-foot {
+        display: flex;
+        justify-content: flex-end;
+        padding: 6px 8px;
+        border-top: 1px solid var(--oc-border);
+      }
+      .browse-use {
+        border: 0;
+        border-radius: calc(var(--oc-radius) * 0.6);
+        padding: 4px 10px;
+        background: var(--oc-primary);
+        color: var(--oc-primary-fg);
+        font: inherit;
+        font-size: 0.75rem;
+        cursor: pointer;
+      }
+      .browse-use:disabled {
+        opacity: 0.45;
+        cursor: default;
+      }
+      .browse-shortcuts {
+        display: flex;
+        gap: 4px;
+        padding: 4px 8px;
+        border-bottom: 1px solid var(--oc-border);
+      }
+      .browse-chip {
+        border: 0;
+        border-radius: calc(var(--oc-radius) * 0.5);
+        padding: 2px 6px;
+        background: none;
+        color: var(--oc-muted);
+        font: inherit;
+        font-size: 0.75rem;
+        cursor: pointer;
+      }
+      .browse-chip:hover:not(:disabled),
+      .browse-chip:focus-visible {
+        background: var(--oc-hover);
+        color: var(--oc-fg);
+        outline: none;
+      }
+      .browse-chip:disabled {
+        opacity: 0.4;
+        cursor: default;
+      }
+      .browse-newfolder {
+        display: flex;
+        gap: 6px;
+        padding: 6px 8px;
+        border-bottom: 1px solid var(--oc-border);
+      }
+      .browse-input {
+        flex: 1 1 auto;
+        min-width: 0;
+        border: 1px solid var(--oc-border);
+        border-radius: calc(var(--oc-radius) * 0.5);
+        padding: 3px 6px;
+        background: var(--oc-bg, transparent);
+        color: var(--oc-fg);
+        font: inherit;
+        font-size: 0.8125rem;
+      }
+      .browse-input:focus-visible {
+        border-color: var(--oc-primary);
+        outline: none;
+      }
+      .browse-create {
+        flex: none;
+        border: 0;
+        border-radius: calc(var(--oc-radius) * 0.5);
+        padding: 3px 8px;
+        background: var(--oc-hover);
+        color: var(--oc-fg);
+        font: inherit;
+        font-size: 0.75rem;
+        cursor: pointer;
+      }
+      .browse-create:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      .browse-file {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 4px 6px;
+        color: var(--oc-muted);
+        font-size: 0.8125rem;
+      }
+      .browse-file-name {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .browse-file-size {
+        flex: none;
+        font-size: 0.75rem;
+        font-variant-numeric: tabular-nums;
+      }
+      .browse-status {
+        margin: 0;
+        border-top: 1px solid var(--oc-border);
+        padding: 5px 8px;
+        color: var(--oc-muted);
+        font-size: 0.75rem;
+      }
+      .browse-status.browse-error {
+        color: var(--oc-error-text, var(--oc-error));
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script src="./attach.js"></script>
+  </body>
+</html>

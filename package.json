@@ -1,0 +1,38 @@
+{
+  "name": "openchamber-extension-upload",
+  "version": "1.0.3",
+  "private": true,
+  "type": "module",
+  "openchamber": {
+    "apiVersion": 1,
+    "engines": {
+      "openchamber": ">=2.7.0"
+    },
+    "id": "upload",
+    "name": "Upload",
+    "icon": "icon.svg",
+    "contributes": {
+      "panel": {
+        "entry": "panel/index.html",
+        "mobile": true
+      },
+      "attach": {
+        "mode": "dialog",
+        "entry": "panel/attach.html"
+      },
+      "service": {
+        "entry": "service/main.js",
+        "runtime": "host"
+      }
+    }
+  },
+  "dependencies": {
+    "@openchamber/sdk": "2.7.0",
+    "fflate": "^0.8.3"
+  },
+  "devDependencies": {
+    "@happy-dom/global-registrator": "^21.0.4",
+    "@types/bun": "^1.4.4",
+    "happy-dom": "^21.0.4"
+  }
+}
