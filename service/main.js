@@ -783,6 +783,7 @@ var finish = async (body) => {
   const extractZips = body.extractZips !== false;
   const written = [];
   const notes = [];
+  const archives = [];
   try {
     await fs.mkdir(destDir, { recursive: true });
     for (const plan of job.files) {
@@ -802,6 +803,13 @@ var finish = async (body) => {
         const unpacked = await unpackZip(plan, parent, job.directory);
         if (unpacked.written) {
           written.push(...unpacked.written);
+          archives.push({
+            path: plan.rel,
+            size: plan.size,
+            count: unpacked.written.length,
+            contents: unpacked.written.slice(0, 20).map(({ path: path2, size }) => ({ path: path2, size })),
+            truncated: unpacked.written.length > 20
+          });
           await fs.unlink(plan.part).catch(() => {
             return;
           });
@@ -832,7 +840,8 @@ var finish = async (body) => {
   return answer(200, {
     dest: displayPath(job.directory, destDir),
     files: written,
-    notes
+    notes,
+    archives
   });
 };
 var resolve = async (body) => {

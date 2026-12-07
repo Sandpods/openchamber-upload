@@ -2,18 +2,20 @@
 // writes them into the project folder. The page never touches the disk, and a
 // zip is unpacked here rather than in the browser, so the bytes travel once and
 // compressed.
-import http from 'node:http';
-import { randomUUID } from 'node:crypto';
-import { existsSync, realpathSync, type Dirent } from 'node:fs';
-import fs, { type FileHandle } from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
-import { unzipSync } from 'fflate';
+import http from "node:http";
+import { randomUUID } from "node:crypto";
+import { existsSync, realpathSync, type Dirent } from "node:fs";
+import fs, { type FileHandle } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { unzipSync } from "fflate";
 
 const PORT = Number(process.env.OPENCHAMBER_SERVICE_PORT || 0);
-const TOKEN = process.env.OPENCHAMBER_SERVICE_TOKEN || '';
-const DATA_DIR = process.env.OPENCHAMBER_SERVICE_DATA_DIR || path.join(os.tmpdir(), 'openchamber-upload');
-const PARTS_DIR = path.join(DATA_DIR, 'parts');
+const TOKEN = process.env.OPENCHAMBER_SERVICE_TOKEN || "";
+const DATA_DIR =
+  process.env.OPENCHAMBER_SERVICE_DATA_DIR ||
+  path.join(os.tmpdir(), "openchamber-upload");
+const PARTS_DIR = path.join(DATA_DIR, "parts");
 
 const MAX_FILES = 5000;
 const BODY_MAX = 200_000;
@@ -24,7 +26,7 @@ const ZIP_MAX_BYTES = 1_500_000_000;
 // Named in the message a refused archive gets, so the number the user reads is
 // the number the check used.
 const ZIP_MAX_BYTES_LABEL = `${(ZIP_MAX_BYTES / 1_000_000_000).toFixed(1)} GB`;
-const JUNK = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini', '.localized']);
+const JUNK = new Set([".DS_Store", "Thumbs.db", "desktop.ini", ".localized"]);
 
 type FilePlan = {
   rel: string;
@@ -49,34 +51,40 @@ const fail = (status: number, error: string) => answer(status, { error });
 
 const cleanSegment = (raw: string): string =>
   raw
-    .replace(/[\u0000-\u001f\u007f]/g, '')
-    .replace(/[<>:"|?*\\/]/g, '_')
+    .replace(/[\u0000-\u001f\u007f]/g, "")
+    .replace(/[<>:"|?*\\/]/g, "_")
     .trim()
     .slice(0, 120);
 
 // Anything the browser sends as a relative path becomes a list of harmless
 // segments: no `..`, no absolute roots, no separators inside a segment.
 const safeSegments = (input: unknown): string[] => {
-  if (typeof input !== 'string') return [];
+  if (typeof input !== "string") return [];
   return input
     .split(/[\\/]+/)
     .map((part) => part.trim())
-    .filter((part) => part !== '' && part !== '.' && part !== '..')
+    .filter((part) => part !== "" && part !== "." && part !== "..")
     .map(cleanSegment)
-    .filter((part) => part !== '')
+    .filter((part) => part !== "")
     .slice(0, 32);
 };
 
 const isInside = (root: string, target: string): boolean => {
   const relative = path.relative(root, target);
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+  return (
+    relative === "" ||
+    (!relative.startsWith("..") && !path.isAbsolute(relative))
+  );
 };
 
 const HOME = os.homedir();
 
 // Resolve existing ancestors as well as the lexical path: a symlink inside the
 // project must not redirect an upload or a folder listing outside it.
-const resolveInsideProject = async (root: string, target: string): Promise<string | null> => {
+const resolveInsideProject = async (
+  root: string,
+  target: string,
+): Promise<string | null> => {
   const realRoot = await fs.realpath(root).catch(() => null);
   if (!realRoot) return null;
   let candidate = path.resolve(target);
@@ -96,35 +104,48 @@ const resolveInsideProject = async (root: string, target: string): Promise<strin
 
 // Short, readable form: project-relative.
 const displayPath = (root: string, target: string): string => {
-  const slash = (value: string): string => value.split(path.sep).join('/');
+  const slash = (value: string): string => value.split(path.sep).join("/");
   const canonicalRoot = realpathSync(root);
   if (isInside(canonicalRoot, target)) {
     const relative = slash(path.relative(canonicalRoot, target));
-    return relative === '' ? '.' : relative;
+    return relative === "" ? "." : relative;
   }
   return slash(target);
 };
 
 // Upload destinations are confined to the open project. The host service
 // process itself is not sandboxed, so never offer or accept broader paths here.
-const resolveDest = (root: string, input: unknown): { dir: string } | { error: string } => {
-  const raw = typeof input === 'string' ? input.trim() : '';
-  if (raw === '') return { dir: root };
-  const dir = raw.startsWith('~/') ? path.resolve(HOME, raw.slice(2)) : path.resolve(root, raw);
+const resolveDest = (
+  root: string,
+  input: unknown,
+): { dir: string } | { error: string } => {
+  const raw = typeof input === "string" ? input.trim() : "";
+  if (raw === "") return { dir: root };
+  const dir = raw.startsWith("~/")
+    ? path.resolve(HOME, raw.slice(2))
+    : path.resolve(root, raw);
   if (dir === path.parse(dir).root || !isInside(root, dir)) {
-    return { error: 'Choose a folder inside the open project.' };
+    return { error: "Choose a folder inside the open project." };
   }
   return { dir };
 };
 
-const browseDest = (root: string, input: unknown): { dir: string } | { error: string } => {
+const browseDest = (
+  root: string,
+  input: unknown,
+): { dir: string } | { error: string } => {
   const destination = resolveDest(root, input);
   return destination;
 };
 
-const uniqueName = (dir: string, name: string, reserved: Set<string> = new Set()): string => {
+const uniqueName = (
+  dir: string,
+  name: string,
+  reserved: Set<string> = new Set(),
+): string => {
   const ext = path.extname(name);
-  const base = ext && ext !== name ? name.slice(0, name.length - ext.length) : name;
+  const base =
+    ext && ext !== name ? name.slice(0, name.length - ext.length) : name;
   let candidate = name;
   let counter = 2;
   while (existsSync(path.join(dir, candidate)) || reserved.has(candidate)) {
@@ -135,13 +156,22 @@ const uniqueName = (dir: string, name: string, reserved: Set<string> = new Set()
 };
 
 const isZip = (name: string): boolean => /\.zip$/i.test(name);
-const zipStem = (name: string): string => name.replace(/\.zip$/i, '');
+const zipStem = (name: string): string => name.replace(/\.zip$/i, "");
 
 type Written = { path: string; size: number; absolute: string };
+type ExtractedArchive = {
+  path: string;
+  size: number;
+  count: number;
+  contents: { path: string; size: number }[];
+  truncated: boolean;
+};
 
 const junkEntry = (segments: string[]): boolean => {
-  if (segments[0] === '__MACOSX') return true;
-  return segments.some((segment) => JUNK.has(segment) || segment.startsWith('._'));
+  if (segments[0] === "__MACOSX") return true;
+  return segments.some(
+    (segment) => JUNK.has(segment) || segment.startsWith("._"),
+  );
 };
 
 // A zip is unpacked next to where the zip itself would have gone. A single
@@ -150,7 +180,11 @@ const junkEntry = (segments: string[]): boolean => {
 // bytes are not a usable archive, so the caller can store the zip as it came;
 // `note` is set only when a limit refused it, so the page can say which limit
 // and how big the archive was.
-const unpackZip = async (plan: FilePlan, parent: string, root: string): Promise<{ written: Written[] | null; note: string | null }> => {
+const unpackZip = async (
+  plan: FilePlan,
+  parent: string,
+  root: string,
+): Promise<{ written: Written[] | null; note: string | null }> => {
   // Inspect central-directory metadata before unzipSync allocates the entries.
   // Reject ZIP64/multi-disk/ambiguous archives rather than trusting values that
   // cannot be bounded with this lightweight preflight.
@@ -158,7 +192,7 @@ const unpackZip = async (plan: FilePlan, parent: string, root: string): Promise<
     entries: number;
     bytes: number;
   } | null> => {
-    const handle = await fs.open(plan.part, 'r');
+    const handle = await fs.open(plan.part, "r");
     try {
       const { size } = await handle.stat();
       const tailLength = Math.min(size, 65_557);
@@ -178,7 +212,15 @@ const unpackZip = async (plan: FilePlan, parent: string, root: string): Promise<
       const count = tail.readUInt16LE(eocd + 10);
       const directorySize = tail.readUInt32LE(eocd + 12);
       const directoryOffset = tail.readUInt32LE(eocd + 16);
-      if (disk !== 0 || directoryDisk !== 0 || diskEntries !== count || count === 0xffff || directorySize === 0xffffffff || directoryOffset === 0xffffffff || directoryOffset + directorySize > size)
+      if (
+        disk !== 0 ||
+        directoryDisk !== 0 ||
+        diskEntries !== count ||
+        count === 0xffff ||
+        directorySize === 0xffffffff ||
+        directoryOffset === 0xffffffff ||
+        directoryOffset + directorySize > size
+      )
         return null;
       if (count > ZIP_MAX_ENTRIES) return { entries: count, bytes: 0 };
 
@@ -188,17 +230,27 @@ const unpackZip = async (plan: FilePlan, parent: string, root: string): Promise<
       // bounded; unusually large directories use the small-header fallback.
       if (directorySize <= 64 * 1024 * 1024) {
         const directory = Buffer.alloc(directorySize);
-        const { bytesRead } = await handle.read(directory, 0, directory.length, directoryOffset);
+        const { bytesRead } = await handle.read(
+          directory,
+          0,
+          directory.length,
+          directoryOffset,
+        );
         if (bytesRead !== directorySize) return null;
         let cursor = 0;
         for (let index = 0; index < count; index += 1) {
-          if (cursor + 46 > directory.length || directory.readUInt32LE(cursor) !== 0x02014b50) return null;
+          if (
+            cursor + 46 > directory.length ||
+            directory.readUInt32LE(cursor) !== 0x02014b50
+          )
+            return null;
           const compressedSize = directory.readUInt32LE(cursor + 20);
           const uncompressedSize = directory.readUInt32LE(cursor + 24);
           const nameLength = directory.readUInt16LE(cursor + 28);
           const extraLength = directory.readUInt16LE(cursor + 30);
           const commentLength = directory.readUInt16LE(cursor + 32);
-          if (compressedSize === 0xffffffff || uncompressedSize === 0xffffffff) return null;
+          if (compressedSize === 0xffffffff || uncompressedSize === 0xffffffff)
+            return null;
           total += uncompressedSize;
           if (total > ZIP_MAX_BYTES) return { entries: count, bytes: total };
           cursor += 46 + nameLength + extraLength + commentLength;
@@ -215,7 +267,8 @@ const unpackZip = async (plan: FilePlan, parent: string, root: string): Promise<
           const nameLength = header.readUInt16LE(28);
           const extraLength = header.readUInt16LE(30);
           const commentLength = header.readUInt16LE(32);
-          if (compressedSize === 0xffffffff || uncompressedSize === 0xffffffff) return null;
+          if (compressedSize === 0xffffffff || uncompressedSize === 0xffffffff)
+            return null;
           total += uncompressedSize;
           if (total > ZIP_MAX_BYTES) return { entries: count, bytes: total };
           cursor += 46 + nameLength + extraLength + commentLength;
@@ -235,7 +288,7 @@ const unpackZip = async (plan: FilePlan, parent: string, root: string): Promise<
   if (limits && limits.entries > ZIP_MAX_ENTRIES) {
     return {
       written: null,
-      note: `${plan.rel} holds ${limits.entries.toLocaleString('en-US')} entries, past the ${ZIP_MAX_ENTRIES.toLocaleString('en-US')}-entry limit for unpacking, so it was saved as a .zip.`,
+      note: `${plan.rel} holds ${limits.entries.toLocaleString("en-US")} entries, past the ${ZIP_MAX_ENTRIES.toLocaleString("en-US")}-entry limit for unpacking, so it was saved as a .zip.`,
     };
   }
   if (limits && limits.bytes > ZIP_MAX_BYTES) {
@@ -247,7 +300,9 @@ const unpackZip = async (plan: FilePlan, parent: string, root: string): Promise<
   let entries: [string, Uint8Array][];
   try {
     const bytes = new Uint8Array(await fs.readFile(plan.part));
-    entries = Object.entries(unzipSync(bytes)).filter(([name]) => !name.endsWith('/'));
+    entries = Object.entries(unzipSync(bytes)).filter(
+      ([name]) => !name.endsWith("/"),
+    );
   } catch {
     return { written: null, note: null };
   }
@@ -255,7 +310,7 @@ const unpackZip = async (plan: FilePlan, parent: string, root: string): Promise<
   if (entries.length > ZIP_MAX_ENTRIES) {
     return {
       written: null,
-      note: `${plan.rel} holds ${entries.length.toLocaleString('en-US')} entries, past the ${ZIP_MAX_ENTRIES.toLocaleString('en-US')}-entry limit for unpacking, so it was saved as a .zip.`,
+      note: `${plan.rel} holds ${entries.length.toLocaleString("en-US")} entries, past the ${ZIP_MAX_ENTRIES.toLocaleString("en-US")}-entry limit for unpacking, so it was saved as a .zip.`,
     };
   }
 
@@ -275,15 +330,19 @@ const unpackZip = async (plan: FilePlan, parent: string, root: string): Promise<
 
   const roots = new Set(cleaned.map((item) => item.segments[0]));
   const singleRoot = roots.size === 1 ? [...roots][0] : null;
-  const keepRoot = Boolean(singleRoot) && cleaned.every((item) => item.segments.length > 1);
-  const base = keepRoot ? [] : [`${zipStem(path.basename(plan.rel)) || 'archive'}`];
+  const keepRoot =
+    Boolean(singleRoot) && cleaned.every((item) => item.segments.length > 1);
+  const base = keepRoot
+    ? []
+    : [`${zipStem(path.basename(plan.rel)) || "archive"}`];
 
   const directories = new Map<string, string>();
   for (const item of cleaned) {
     const segments = [...base, ...item.segments];
     segments.pop();
     const requestedDir = path.join(parent, ...segments);
-    if (directories.has(requestedDir) || !isInside(parent, requestedDir)) continue;
+    if (directories.has(requestedDir) || !isInside(parent, requestedDir))
+      continue;
     const checkedDir = await resolveInsideProject(root, requestedDir);
     if (!checkedDir) continue;
     await fs.mkdir(checkedDir, { recursive: true });
@@ -296,7 +355,7 @@ const unpackZip = async (plan: FilePlan, parent: string, root: string): Promise<
   const targets: { target: string; data: Uint8Array }[] = [];
   for (const item of cleaned) {
     const segments = [...base, ...item.segments];
-    const name = segments.pop() ?? 'file';
+    const name = segments.pop() ?? "file";
     const requestedDir = path.join(parent, ...segments);
     const dir = directories.get(requestedDir);
     if (!dir) continue;
@@ -328,26 +387,35 @@ const unpackZip = async (plan: FilePlan, parent: string, root: string): Promise<
       };
     }
   };
-  await Promise.all(Array.from({ length: Math.min(8, targets.length) }, writeWorker));
+  await Promise.all(
+    Array.from({ length: Math.min(8, targets.length) }, writeWorker),
+  );
   return { written: written.length > 0 ? written : null, note: null };
 };
 
 const start = async (body: Record<string, unknown>) => {
-  const directory = typeof body.directory === 'string' ? body.directory : '';
-  if (!directory) return fail(400, 'No project folder is open.');
+  const directory = typeof body.directory === "string" ? body.directory : "";
+  if (!directory) return fail(400, "No project folder is open.");
 
   const root = path.resolve(directory);
   const stat = await fs.stat(root).catch(() => null);
-  if (!stat || !stat.isDirectory()) return fail(400, 'That project folder is not available any more.');
+  if (!stat || !stat.isDirectory())
+    return fail(400, "That project folder is not available any more.");
 
-  const incoming = Array.isArray(body.files) ? (body.files as Record<string, unknown>[]) : [];
-  if (incoming.length === 0) return fail(400, 'Nothing to upload.');
-  if (incoming.length > MAX_FILES) return fail(400, `That is ${incoming.length} files. The limit for one upload is ${MAX_FILES}.`);
+  const incoming = Array.isArray(body.files)
+    ? (body.files as Record<string, unknown>[])
+    : [];
+  if (incoming.length === 0) return fail(400, "Nothing to upload.");
+  if (incoming.length > MAX_FILES)
+    return fail(
+      400,
+      `That is ${incoming.length} files. The limit for one upload is ${MAX_FILES}.`,
+    );
 
   const dest = resolveDest(root, body.dest);
-  if ('error' in dest) return fail(400, dest.error);
+  if ("error" in dest) return fail(400, dest.error);
   const safeDest = await resolveInsideProject(root, dest.dir);
-  if (!safeDest) return fail(400, 'Choose a folder inside the open project.');
+  if (!safeDest) return fail(400, "Choose a folder inside the open project.");
   const destDir = safeDest;
 
   const id = randomUUID();
@@ -359,10 +427,10 @@ const start = async (body: Record<string, unknown>) => {
   try {
     for (let index = 0; index < incoming.length; index += 1) {
       const entry = incoming[index] ?? {};
-      const rel = safeSegments(entry.path).join('/') || `file-${index + 1}`;
+      const rel = safeSegments(entry.path).join("/") || `file-${index + 1}`;
       const size = Number(entry.size);
       const part = path.join(jobDir, `${index}.part`);
-      const handle = await fs.open(part, 'w+');
+      const handle = await fs.open(part, "w+");
       files.push({
         rel,
         part,
@@ -372,7 +440,9 @@ const start = async (body: Record<string, unknown>) => {
       });
     }
   } catch (error) {
-    await Promise.all(files.map((file) => file.handle.close().catch(() => undefined)));
+    await Promise.all(
+      files.map((file) => file.handle.close().catch(() => undefined)),
+    );
     await fs.rm(jobDir, { recursive: true, force: true });
     throw error;
   }
@@ -394,22 +464,24 @@ const start = async (body: Record<string, unknown>) => {
 };
 
 const chunk = async (body: Record<string, unknown>) => {
-  const job = jobs.get(typeof body.uploadId === 'string' ? body.uploadId : '');
-  if (!job) return fail(404, 'That upload is no longer open. Start it again.');
+  const job = jobs.get(typeof body.uploadId === "string" ? body.uploadId : "");
+  if (!job) return fail(404, "That upload is no longer open. Start it again.");
 
   const index = Number(body.index);
   const plan = job.files[index];
-  if (!plan) return fail(400, 'That file is not part of this upload.');
-  if (typeof body.data !== 'string' || body.data === '') return fail(400, 'Empty chunk.');
+  if (!plan) return fail(400, "That file is not part of this upload.");
+  if (typeof body.data !== "string" || body.data === "")
+    return fail(400, "Empty chunk.");
 
   // Chunks carry their offset and land there, so the page can keep several in
   // flight: each request through the host costs a fixed few hundred
   // milliseconds, and one-at-a-time put a 10 MB upload at minutes.
   const offset = Number(body.offset);
-  if (!Number.isFinite(offset) || offset < 0) return fail(400, 'That chunk has no place in the file.');
-  const buffer = Buffer.from(body.data, 'base64');
+  if (!Number.isFinite(offset) || offset < 0)
+    return fail(400, "That chunk has no place in the file.");
+  const buffer = Buffer.from(body.data, "base64");
   if (plan.size > 0 && offset + buffer.byteLength > plan.size) {
-    return fail(400, 'That chunk runs past the end of the file.');
+    return fail(400, "That chunk runs past the end of the file.");
   }
   job.pendingWrites += 1;
   try {
@@ -425,9 +497,9 @@ const chunk = async (body: Record<string, unknown>) => {
 };
 
 const finish = async (body: Record<string, unknown>) => {
-  const id = typeof body.uploadId === 'string' ? body.uploadId : '';
+  const id = typeof body.uploadId === "string" ? body.uploadId : "";
   const job = jobs.get(id);
-  if (!job) return fail(404, 'That upload is no longer open. Start it again.');
+  if (!job) return fail(404, "That upload is no longer open. Start it again.");
   jobs.delete(id);
   if (job.pendingWrites > 0) {
     await new Promise<void>((resolve) => job.idleWaiters.push(resolve));
@@ -438,15 +510,19 @@ const finish = async (body: Record<string, unknown>) => {
   const extractZips = body.extractZips !== false;
   const written: Written[] = [];
   const notes: string[] = [];
+  const archives: ExtractedArchive[] = [];
 
   try {
     await fs.mkdir(destDir, { recursive: true });
     for (const plan of job.files) {
-      const segments = plan.rel.split('/').filter(Boolean);
-      const name = segments.pop() ?? 'file';
+      const segments = plan.rel.split("/").filter(Boolean);
+      const name = segments.pop() ?? "file";
       const requestedParent = path.join(destDir, ...segments);
       if (!isInside(destDir, requestedParent)) continue;
-      const checkedParent = await resolveInsideProject(job.directory, requestedParent);
+      const checkedParent = await resolveInsideProject(
+        job.directory,
+        requestedParent,
+      );
       if (!checkedParent) continue;
       await fs.mkdir(checkedParent, { recursive: true });
       const parent = await resolveInsideProject(job.directory, checkedParent);
@@ -456,6 +532,15 @@ const finish = async (body: Record<string, unknown>) => {
         const unpacked = await unpackZip(plan, parent, job.directory);
         if (unpacked.written) {
           written.push(...unpacked.written);
+          archives.push({
+            path: plan.rel,
+            size: plan.size,
+            count: unpacked.written.length,
+            contents: unpacked.written
+              .slice(0, 20)
+              .map(({ path, size }) => ({ path, size })),
+            truncated: unpacked.written.length > 20,
+          });
           await fs.unlink(plan.part).catch(() => undefined);
           continue;
         }
@@ -466,7 +551,7 @@ const finish = async (body: Record<string, unknown>) => {
       try {
         await fs.rename(plan.part, target);
       } catch (error) {
-        if ((error as NodeJS.ErrnoException)?.code !== 'EXDEV') throw error;
+        if ((error as NodeJS.ErrnoException)?.code !== "EXDEV") throw error;
         await fs.copyFile(plan.part, target);
         await fs.unlink(plan.part);
       }
@@ -485,17 +570,18 @@ const finish = async (body: Record<string, unknown>) => {
     dest: displayPath(job.directory, destDir),
     files: written,
     notes,
+    archives,
   });
 };
 
 const resolve = async (body: Record<string, unknown>) => {
-  const directory = typeof body.directory === 'string' ? body.directory : '';
-  if (!directory) return fail(400, 'No project folder is open.');
+  const directory = typeof body.directory === "string" ? body.directory : "";
+  if (!directory) return fail(400, "No project folder is open.");
   const root = path.resolve(directory);
   const dest = resolveDest(root, body.dest);
-  if ('error' in dest) return fail(400, dest.error);
+  if ("error" in dest) return fail(400, dest.error);
   const safeDest = await resolveInsideProject(root, dest.dir);
-  if (!safeDest) return fail(400, 'Choose a folder inside the open project.');
+  if (!safeDest) return fail(400, "Choose a folder inside the open project.");
   return answer(200, {
     absolute: safeDest,
     display: displayPath(root, safeDest),
@@ -507,13 +593,13 @@ const BROWSE_MAX_ENTRIES = 200;
 type Listing = { name: string; size: number };
 
 const browse = async (body: Record<string, unknown>) => {
-  const directory = typeof body.directory === 'string' ? body.directory : '';
-  if (!directory) return fail(400, 'No project folder is open.');
+  const directory = typeof body.directory === "string" ? body.directory : "";
+  if (!directory) return fail(400, "No project folder is open.");
   const root = path.resolve(directory);
   const dest = browseDest(root, body.dest);
-  if ('error' in dest) return fail(400, dest.error);
+  if ("error" in dest) return fail(400, dest.error);
   const safeDir = await resolveInsideProject(root, dest.dir);
-  if (!safeDir) return fail(400, 'Choose a folder inside the open project.');
+  if (!safeDir) return fail(400, "Choose a folder inside the open project.");
 
   let entries: Dirent[] = [];
   try {
@@ -523,8 +609,13 @@ const browse = async (body: Record<string, unknown>) => {
     // A folder that is not there yet is the normal state of a destination the
     // upload will create; anything else (a file, a permission wall) is worth
     // saying out loud instead of pretending it is empty.
-    if (code !== 'ENOENT') {
-      return fail(400, code === 'ENOTDIR' ? 'That is a file, not a folder.' : 'That folder cannot be read.');
+    if (code !== "ENOENT") {
+      return fail(
+        400,
+        code === "ENOTDIR"
+          ? "That is a file, not a folder."
+          : "That folder cannot be read.",
+      );
     }
   }
   const folders: string[] = [];
@@ -532,7 +623,9 @@ const browse = async (body: Record<string, unknown>) => {
   for (const entry of entries) {
     if (entry.isDirectory()) folders.push(entry.name);
     else if (entry.isFile()) {
-      const info = await fs.stat(path.join(safeDir, entry.name)).catch(() => null);
+      const info = await fs
+        .stat(path.join(safeDir, entry.name))
+        .catch(() => null);
       files.push({ name: entry.name, size: info?.size ?? 0 });
     }
   }
@@ -552,66 +645,81 @@ const browse = async (body: Record<string, unknown>) => {
     // instead of only saying that something did not fit.
     folderTotal: folders.length,
     fileTotal: files.length,
-    truncated: folders.length > BROWSE_MAX_ENTRIES || files.length > BROWSE_MAX_ENTRIES,
+    truncated:
+      folders.length > BROWSE_MAX_ENTRIES || files.length > BROWSE_MAX_ENTRIES,
   });
 };
 
 // A destination the upload would create on its own, made on request instead, so
 // the picker can step into a folder that is about to hold the files.
 const mkdir = async (body: Record<string, unknown>) => {
-  const directory = typeof body.directory === 'string' ? body.directory : '';
-  if (!directory) return fail(400, 'No project folder is open.');
+  const directory = typeof body.directory === "string" ? body.directory : "";
+  if (!directory) return fail(400, "No project folder is open.");
   const root = path.resolve(directory);
   const parent = browseDest(root, body.dest);
-  if ('error' in parent) return fail(400, parent.error);
+  if ("error" in parent) return fail(400, parent.error);
   const safeParent = await resolveInsideProject(root, parent.dir);
-  if (!safeParent) return fail(400, 'Choose a folder inside the open project.');
+  if (!safeParent) return fail(400, "Choose a folder inside the open project.");
 
-  const typed = typeof body.name === 'string' ? body.name.trim() : '';
-  if (typed === '') return fail(400, 'Type a folder name.');
-  if (typed.includes('/') || typed.includes('\\')) return fail(400, 'A folder name cannot contain a slash.');
+  const typed = typeof body.name === "string" ? body.name.trim() : "";
+  if (typed === "") return fail(400, "Type a folder name.");
+  if (typed.includes("/") || typed.includes("\\"))
+    return fail(400, "A folder name cannot contain a slash.");
   const name = cleanSegment(typed);
-  if (name === '' || name === '.' || name === '..') return fail(400, 'That is not a usable folder name.');
+  if (name === "" || name === "." || name === "..")
+    return fail(400, "That is not a usable folder name.");
 
   const dir = path.join(safeParent, name);
-  if (!isInside(safeParent, dir) || dir === safeParent) return fail(400, 'That is not a usable folder name.');
+  if (!isInside(safeParent, dir) || dir === safeParent)
+    return fail(400, "That is not a usable folder name.");
 
   try {
     await fs.mkdir(dir);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'EEXIST') return fail(409, `A folder called ${name} is already here.`);
-    if (code === 'EACCES' || code === 'EPERM') return fail(403, `Cannot create a folder in ${displayPath(root, parent.dir)}.`);
+    if (code === "EEXIST")
+      return fail(409, `A folder called ${name} is already here.`);
+    if (code === "EACCES" || code === "EPERM")
+      return fail(
+        403,
+        `Cannot create a folder in ${displayPath(root, parent.dir)}.`,
+      );
     throw error;
   }
   return answer(200, { absolute: dir, display: displayPath(root, dir), name });
 };
 
 const cancel = async (body: Record<string, unknown>) => {
-  const id = typeof body.uploadId === 'string' ? body.uploadId : '';
+  const id = typeof body.uploadId === "string" ? body.uploadId : "";
   const job = jobs.get(id);
   if (job) {
     jobs.delete(id);
     if (job.pendingWrites > 0) {
       await new Promise<void>((resolve) => job.idleWaiters.push(resolve));
     }
-    await Promise.all(job.files.map((file) => file.handle.close().catch(() => undefined)));
+    await Promise.all(
+      job.files.map((file) => file.handle.close().catch(() => undefined)),
+    );
     await fs.rm(job.dir, { recursive: true, force: true });
   }
   return answer(200, { cancelled: true });
 };
 
-const handle = async (method: string, pathname: string, body: Record<string, unknown>) => {
-  if (pathname === '/health') return answer(200, { ready: true });
-  if (method !== 'POST') return fail(404, 'Unknown route.');
-  if (pathname === '/start') return start(body);
-  if (pathname === '/resolve') return resolve(body);
-  if (pathname === '/browse') return browse(body);
-  if (pathname === '/mkdir') return mkdir(body);
-  if (pathname === '/chunk') return chunk(body);
-  if (pathname === '/finish') return finish(body);
-  if (pathname === '/cancel') return cancel(body);
-  return fail(404, 'Unknown route.');
+const handle = async (
+  method: string,
+  pathname: string,
+  body: Record<string, unknown>,
+) => {
+  if (pathname === "/health") return answer(200, { ready: true });
+  if (method !== "POST") return fail(404, "Unknown route.");
+  if (pathname === "/start") return start(body);
+  if (pathname === "/resolve") return resolve(body);
+  if (pathname === "/browse") return browse(body);
+  if (pathname === "/mkdir") return mkdir(body);
+  if (pathname === "/chunk") return chunk(body);
+  if (pathname === "/finish") return finish(body);
+  if (pathname === "/cancel") return cancel(body);
+  return fail(404, "Unknown route.");
 };
 
 const server = http.createServer((req, res) => {
@@ -619,36 +727,45 @@ const server = http.createServer((req, res) => {
     res.writeHead(401).end();
     return;
   }
-  const pathname = new URL(req.url ?? '/', 'http://x').pathname;
-  let body = '';
+  const pathname = new URL(req.url ?? "/", "http://x").pathname;
+  let body = "";
   let overflow = false;
-  req.on('data', (piece) => {
+  req.on("data", (piece) => {
     if (overflow) return;
     body += piece;
     if (body.length > BODY_MAX) overflow = true;
   });
-  req.on('end', () => {
+  req.on("end", () => {
     if (overflow) {
-      res.writeHead(413, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: 'Request too large.' }));
+      res
+        .writeHead(413, { "Content-Type": "application/json" })
+        .end(JSON.stringify({ error: "Request too large." }));
       return;
     }
     let parsed: Record<string, unknown> = {};
     if (body) {
       try {
         const value = JSON.parse(body);
-        parsed = value && typeof value === 'object' ? value : {};
+        parsed = value && typeof value === "object" ? value : {};
       } catch {
-        res.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: 'Malformed request.' }));
+        res
+          .writeHead(400, { "Content-Type": "application/json" })
+          .end(JSON.stringify({ error: "Malformed request." }));
         return;
       }
     }
-    handle(req.method ?? 'GET', pathname, parsed).then(
+    handle(req.method ?? "GET", pathname, parsed).then(
       (result) => {
-        res.writeHead(result.status, { 'Content-Type': 'application/json' }).end(JSON.stringify(result.body));
+        res
+          .writeHead(result.status, { "Content-Type": "application/json" })
+          .end(JSON.stringify(result.body));
       },
       (error: unknown) => {
-        const message = error instanceof Error ? error.message : 'The upload failed.';
-        res.writeHead(500, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: message }));
+        const message =
+          error instanceof Error ? error.message : "The upload failed.";
+        res
+          .writeHead(500, { "Content-Type": "application/json" })
+          .end(JSON.stringify({ error: message }));
       },
     );
   });
@@ -658,4 +775,4 @@ const server = http.createServer((req, res) => {
 await fs.rm(PARTS_DIR, { recursive: true, force: true });
 await fs.mkdir(PARTS_DIR, { recursive: true });
 
-server.listen(PORT, '127.0.0.1');
+server.listen(PORT, "127.0.0.1");

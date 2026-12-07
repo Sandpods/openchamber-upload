@@ -27,7 +27,7 @@
     }
   },
   "dependencies": {
-    "@openchamber/sdk": "2.7.0",
+    "@openchamber/sdk": "2.9.0",
     "fflate": "^0.8.3"
   },
   "devDependencies": {
